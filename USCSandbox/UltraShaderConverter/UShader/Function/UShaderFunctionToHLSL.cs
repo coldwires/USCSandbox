@@ -413,7 +413,9 @@ namespace AssetRipper.Export.Modules.Shaders.UltraShaderConverter.UShader.Functi
         private void HandleFloatToInt(USILInstruction inst)
         {
             List<USILOperand> srcOps = inst.srcOperands;
-            string value = $"asint({srcOps[0]})";
+            // DX ftoi/ftou convert the value. asint() would reinterpret the bits instead. Temps here
+            // hold integers as plain numbers (later int1() casts, shifts and ANDs rely on that).
+            string value = $"trunc({srcOps[0]})";
             string comment = CommentString(inst);
             AppendLine($"{comment}{inst.destOperand} = {value};");
         }

@@ -132,6 +132,10 @@ namespace USCSandbox.Processor
             defineSb.AppendLine();
 
             var allKeywordsCombinations = subPrograms.Select(x => x.GlobalKeywords.Concat(x.LocalKeywords).Order()).ToList();
+            if (WriteKeywordGroups(defineSb, depth, allKeywordsCombinations.Select(x => x.ToList()).ToList()))
+            {
+                goto keywordsWritten;
+            }
             HashSet<string> allUniqueKeywords = allKeywordsCombinations.SelectMany(x => x).ToHashSet();
             int leastKeywordsAmount = allKeywordsCombinations.Min(x => x.Count());
             List<string> mandatoryKeywords = [];
@@ -176,6 +180,7 @@ namespace USCSandbox.Processor
                 defineSb.Append(new string(' ', depth * 4));
                 defineSb.AppendLine($"#pragma shader_feature {keyword}");
             }
+            keywordsWritten:
             
             bool encounterdVert = false;
             bool encounterdFrag = false;
@@ -789,6 +794,85 @@ namespace USCSandbox.Processor
                 _sb.Unindent();
                 _sb.AppendLine("}");
             }
+        }
+
+        // Rebuild the keyword declarations from the variants the pass was compiled with. Keywords set
+        // globally at runtime (fog, SHADOWS_SCREEN, LIGHTPROBE_SH, VERTEXLIGHT_ON) must be multi_compile:
+        // as shader_feature they are stripped from builds unless a material enables them, so fog and
+        // screen shadows were silently lost. Keywords that never appear together form one exclusive
+        // group ("multi_compile _ FOG_LINEAR FOG_EXP FOG_EXP2"). The groups are used only if they
+        // reproduce exactly the variant set found; otherwise the caller falls back to the old output.
+        private static bool WriteKeywordGroups(StringBuilder sb, int depth, List<List<string>> combos)
+        {
+            var sets = combos.Select(c => c.ToHashSet()).ToList();
+            var distinct = sets.Select(s => string.Join(" ", s.Order())).Distinct().ToHashSet();
+            var all = sets.SelectMany(s => s).Distinct().Order().ToList();
+
+            // A forward-add pass: Unity's own directive pairs each light type with its shadow keyword
+            // (SHADOWS_CUBE only with point lights, SHADOWS_DEPTH with spot), which no product of
+            // independent groups can express. Use the directive the variants came from.
+            string[] lightTypes = { "POINT", "SPOT", "POINT_COOKIE", "DIRECTIONAL_COOKIE" };
+            string[] fwdAddFamily = { "POINT", "SPOT", "POINT_COOKIE", "DIRECTIONAL_COOKIE", "DIRECTIONAL",
+                "SHADOWS_DEPTH", "SHADOWS_SCREEN", "SHADOWS_CUBE", "SHADOWS_SOFT", "SHADOWS_SHADOWMASK", "LIGHTMAP_SHADOW_MIXING" };
+            string[] fogFamily = { "FOG_LINEAR", "FOG_EXP", "FOG_EXP2" };
+            if (all.Any(lightTypes.Contains) && all.All(k => fwdAddFamily.Contains(k) || fogFamily.Contains(k)))
+            {
+                bool shadows = all.Any(k => k.StartsWith("SHADOWS_"));
+                sb.Append(new string(' ', depth * 4));
+                sb.AppendLine(shadows ? "#pragma multi_compile_fwdadd_fullshadows" : "#pragma multi_compile_fwdadd");
+                if (all.Any(fogFamily.Contains))
+                {
+                    sb.Append(new string(' ', depth * 4));
+                    sb.AppendLine("#pragma multi_compile_fog");
+                }
+                return true;
+            }
+            var mandatory = all.Where(k => sets.All(s => s.Contains(k))).ToList();
+            var optional = all.Except(mandatory).ToList();
+
+            var groups = new List<List<string>>();
+            foreach (string k in optional)
+            {
+                var g = groups.FirstOrDefault(gr => gr.All(o => !sets.Any(s => s.Contains(o) && s.Contains(k))));
+                if (g != null)
+                {
+                    g.Add(k);
+                }
+                else
+                {
+                    groups.Add(new List<string> { k });
+                }
+            }
+
+            // Expand the declared groups and compare with what was actually compiled.
+            var expanded = new HashSet<string> { string.Join(" ", mandatory.Order()) };
+            foreach (var g in groups)
+            {
+                bool hasNone = sets.Any(s => !g.Any(s.Contains));
+                var options = (hasNone ? new[] { "" } : Array.Empty<string>()).Concat(g).ToList();
+                expanded = expanded
+                    .SelectMany(e => options.Select(o => string.Join(" ", (e + " " + o).Split(' ', StringSplitOptions.RemoveEmptyEntries).Order())))
+                    .ToHashSet();
+            }
+            if (!expanded.SetEquals(distinct))
+            {
+                sb.Append(new string(' ', depth * 4));
+                sb.AppendLine($"// keyword variants are not a full product of exclusive groups ({distinct.Count} found, {expanded.Count} expanded); declarations below are approximate");
+                return false;
+            }
+
+            foreach (string k in mandatory)
+            {
+                sb.Append(new string(' ', depth * 4));
+                sb.AppendLine($"#pragma multi_compile {k}");
+            }
+            foreach (var g in groups)
+            {
+                bool hasNone = sets.Any(s => !g.Any(s.Contains));
+                sb.Append(new string(' ', depth * 4));
+                sb.AppendLine($"#pragma multi_compile {(hasNone ? "_ " : "")}{string.Join(" ", g)}");
+            }
+            return true;
         }
 
         private void WritePassRtBlend(AssetTypeValueField rtBlend, int index)

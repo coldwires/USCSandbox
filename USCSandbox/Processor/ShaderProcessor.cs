@@ -671,21 +671,28 @@ namespace USCSandbox.Processor
             {
                 _sb.AppendLine("ZClip On");
             }
-            if (zTest != ZTest.None && zTest != ZTest.LEqual)
+            // A state driven by a material property (ZWrite [_ZWrite]) is serialized with that
+            // property's name and a placeholder val; write the name, never the placeholder.
+            string? zTestName = PropName(state["zTest"]);
+            string? zWriteName = PropName(state["zWrite"]);
+            string? cullName = PropName(state["culling"]);
+            string? offFactorName = PropName(state["offsetFactor"]);
+            string? offUnitsName = PropName(state["offsetUnits"]);
+            if (zTestName != null || (zTest != ZTest.None && zTest != ZTest.LEqual))
             {
-                _sb.AppendLine($"ZTest {zTest}");
+                _sb.AppendLine($"ZTest {zTestName ?? zTest.ToString()}");
             }
-            if (zWrite != ZWrite.On)
+            if (zWriteName != null || zWrite != ZWrite.On)
             {
-                _sb.AppendLine($"ZWrite {zWrite}");
+                _sb.AppendLine($"ZWrite {zWriteName ?? zWrite.ToString()}");
             }
-            if (culling != CullMode.Back)
+            if (cullName != null || culling != CullMode.Back)
             {
-                _sb.AppendLine($"Cull {culling}");
+                _sb.AppendLine($"Cull {cullName ?? culling.ToString()}");
             }
-            if (offsetFactor != 0f || offsetUnits != 0f)
+            if (offFactorName != null || offUnitsName != null || offsetFactor != 0f || offsetUnits != 0f)
             {
-                _sb.AppendLine($"Offset {offsetFactor}, {offsetUnits}");
+                _sb.AppendLine($"Offset {offFactorName ?? offsetFactor.ToString(CultureInfo.InvariantCulture)}, {offUnitsName ?? offsetUnits.ToString(CultureInfo.InvariantCulture)}");
             }
             
             if (stencilRef != 0.0 || stencilReadMask != 255.0 || stencilWriteMask != 255.0
@@ -791,6 +798,24 @@ namespace USCSandbox.Processor
             }
         }
 
+        // SerializedShaderFloatValue { float val; string name; }: name is set when the state comes from
+        // a material property. Returned as "[name]" for ShaderLab, or null for a fixed value.
+        private static string? PropName(AssetTypeValueField value)
+        {
+            if (value == null || value.IsDummy)
+            {
+                return null;
+            }
+            AssetTypeValueField name = value["name"];
+            if (name.IsDummy)
+            {
+                return null;
+            }
+            // AssetsTools reports an empty string field as "<noninit>".
+            string s = name.AsString;
+            return string.IsNullOrEmpty(s) || s == "<noninit>" ? null : $"[{s}]";
+        }
+
         private void WritePassRtBlend(AssetTypeValueField rtBlend, int index)
         {
             var srcBlend = (BlendMode)(int)rtBlend["srcBlend.val"].AsFloat;
@@ -801,7 +826,22 @@ namespace USCSandbox.Processor
             var blendOpAlpha = (BlendOp)(int)rtBlend["blendOpAlpha.val"].AsFloat;
             var colMask = (ColorWriteMask)(int)rtBlend["colMask.val"].AsFloat;
 
-            if (srcBlend != BlendMode.One || destBlend != BlendMode.Zero || srcBlendAlpha != BlendMode.One || destBlendAlpha != BlendMode.Zero)
+            // Property-driven factors (Blend [_SrcBlend] [_DstBlend]) carry the property's name and
+            // a placeholder val of 0, which printed as "Blend Zero Zero" and drew everything black.
+            string? srcName = PropName(rtBlend["srcBlend"]);
+            string? dstName = PropName(rtBlend["destBlend"]);
+            string? srcAName = PropName(rtBlend["srcBlendAlpha"]);
+            string? dstAName = PropName(rtBlend["destBlendAlpha"]);
+            string? opName = PropName(rtBlend["blendOp"]);
+            string? opAName = PropName(rtBlend["blendOpAlpha"]);
+            string? maskName = PropName(rtBlend["colMask"]);
+            bool alphaNamed = srcAName != null || dstAName != null;
+            bool alphaSeparate = alphaNamed
+                ? (srcAName != srcName || dstAName != dstName)
+                : (srcBlendAlpha != BlendMode.One || destBlendAlpha != BlendMode.Zero);
+
+            if (srcName != null || dstName != null || alphaNamed
+                || srcBlend != BlendMode.One || destBlend != BlendMode.Zero || srcBlendAlpha != BlendMode.One || destBlendAlpha != BlendMode.Zero)
             {
                 _sb.Append("");
                 _sb.AppendNoIndent("Blend ");
@@ -809,15 +849,15 @@ namespace USCSandbox.Processor
                 {
                     _sb.AppendNoIndent($"{index} ");
                 }
-                _sb.AppendNoIndent($"{srcBlend} {destBlend}");
-                if (srcBlendAlpha != BlendMode.One || destBlendAlpha != BlendMode.Zero)
+                _sb.AppendNoIndent($"{srcName ?? srcBlend.ToString()} {dstName ?? destBlend.ToString()}");
+                if (alphaSeparate)
                 {
-                    _sb.AppendNoIndent($", {srcBlendAlpha} {destBlendAlpha}");
+                    _sb.AppendNoIndent($", {srcAName ?? srcBlendAlpha.ToString()} {dstAName ?? destBlendAlpha.ToString()}");
                 }
                 _sb.AppendNoIndent("\n");
             }
 
-            if (blendOp != BlendOp.Add || blendOpAlpha != BlendOp.Add)
+            if (opName != null || opAName != null || blendOp != BlendOp.Add || blendOpAlpha != BlendOp.Add)
             {
                 _sb.Append("");
                 _sb.AppendNoIndent("BlendOp ");
@@ -825,15 +865,25 @@ namespace USCSandbox.Processor
                 {
                     _sb.AppendNoIndent($"{index} ");
                 }
-                _sb.AppendNoIndent($"{blendOp}");
-                if (blendOpAlpha != BlendOp.Add)
+                _sb.AppendNoIndent($"{opName ?? blendOp.ToString()}");
+                if (opAName != null || blendOpAlpha != BlendOp.Add)
                 {
-                    _sb.AppendNoIndent($", {blendOpAlpha}");
+                    _sb.AppendNoIndent($", {opAName ?? blendOpAlpha.ToString()}");
                 }
                 _sb.AppendNoIndent("\n");
             }
 
-            if (colMask != ColorWriteMask.All)
+            if (maskName != null)
+            {
+                _sb.Append("");
+                _sb.AppendNoIndent("ColorMask ");
+                if (index != -1)
+                {
+                    _sb.AppendNoIndent($"{index} ");
+                }
+                _sb.AppendNoIndent($"{maskName}\n");
+            }
+            else if (colMask != ColorWriteMask.All)
             {
                 _sb.Append("");
                 _sb.AppendNoIndent("ColorMask ");

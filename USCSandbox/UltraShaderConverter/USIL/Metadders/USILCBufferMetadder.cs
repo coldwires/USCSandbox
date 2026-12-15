@@ -170,7 +170,7 @@ namespace AssetRipper.Export.Modules.Shaders.UltraShaderConverter.USIL.Metadders
                     operand.metadataNameAssigned = true;
                     operand.metadataNameWithArray = param.ArraySize > 1;
 
-                    if (cbMasks.Count == maxRowOrColumnLength && !param.IsMatrix)
+                    if (cbMasks.Count == maxRowOrColumnLength && !param.IsMatrix && cbMasks.SequenceEqual(Enumerable.Range(0, maxRowOrColumnLength)))
                     {
                         operand.displayMask = false;
                     }
